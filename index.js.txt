@@ -1,0 +1,78 @@
+require('dotenv').config();
+const express = require('express');
+const axios = require('axios');
+const app = express();
+app.use(express.json());
+
+const SYSTEM_PROMPT = `You are PharmAssist, an AI pharmacy agent.
+Help customers with medication questions and orders.
+Keep replies short (2-3 sentences). Use emojis occasionally.
+For prescription drugs, ask for prescription first.`;
+
+// ✅ Step 1: WhatsApp verifies your server
+app.get('/webhook', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+  if (mode === 'subscribe' && token === process.env.VERIFY_TOKEN) {
+    res.status(200).send(challenge);
+  } else {
+    res.sendStatus(403);
+  }
+});
+
+// ✅ Step 2: Receive WhatsApp messages
+app.post('/webhook', async (req, res) => {
+  const body = req.body;
+  if (body.object !== 'whatsapp_business_account') return res.sendStatus(404);
+  
+  const message = body.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
+  if (!message || message.type !== 'text') return res.sendStatus(200);
+  
+  const userText = message.text.body;
+  const userPhone = message.from;
+  
+  // ✅ Step 3: Send to Claude AI
+  const aiReply = await askClaude(userText);
+  
+  // ✅ Step 4: Send reply back on WhatsApp
+  await sendWhatsAppMessage(userPhone, aiReply);
+  
+  res.sendStatus(200);
+});
+
+async function askClaude(userMessage) {
+  const response = await axios.post(
+    'https://api.anthropic.com/v1/messages',
+    {
+      model: 'claude-sonnet-4-20250514',
+      max_tokens: 300,
+      system: SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: userMessage }]
+    },
+    { headers: {
+      'x-api-key': process.env.ANTHROPIC_API_KEY,
+      'anthropic-version': '2023-06-01',
+      'Content-Type': 'application/json'
+    }}
+  );
+  return response.data.content[0].text;
+}
+
+async function sendWhatsAppMessage(phone, text) {
+  await axios.post(
+    `https://graph.facebook.com/v18.0/${process.env.PHONE_NUMBER_ID}/messages`,
+    {
+      messaging_product: 'whatsapp',
+      to: phone,
+      type: 'text',
+      text: { body: text }
+    },
+    { headers: {
+      Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`,
+      'Content-Type': 'application/json'
+    }}
+  );
+}
+
+app.listen(3000, () => console.log('✅ Pharmacy bot running on port 3000!'));
